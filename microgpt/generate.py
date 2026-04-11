@@ -16,9 +16,9 @@
 
 import random
 
-from data import uchars, BOS, vocab_size
-from model import gpt, n_layer, block_size
-from nn import softmax
+from microgpt.data import uchars, BOS, vocab_size
+from microgpt.model import gpt, n_layer, block_size
+from microgpt.nn import softmax
 
 
 def generate(num_samples=20, temperature=0.5):

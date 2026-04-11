@@ -16,9 +16,9 @@
 
 import random
 
-from data import docs, tokenize
-from model import params, gpt, n_layer, block_size
-from nn import softmax
+from microgpt.data import docs, tokenize
+from microgpt.model import params, gpt, n_layer, block_size
+from microgpt.nn import softmax
 
 
 def train(num_steps=1000):
@@ -52,10 +52,10 @@ def train(num_steps=1000):
         lr_t = learning_rate * (1 - step / num_steps)
         for i, p in enumerate(params):
             m[i] = beta1 * m[i] + (1 - beta1) * p.grad
-            v[i] = beta2 * v[i] + (1 - beta2) * p.grad ** 2
+            v[i] = beta2 * v[i] + (1 - beta2) * p.grad**2
             m_hat = m[i] / (1 - beta1 ** (step + 1))
             v_hat = v[i] / (1 - beta2 ** (step + 1))
-            p.data -= lr_t * m_hat / (v_hat ** 0.5 + eps_adam)
+            p.data -= lr_t * m_hat / (v_hat**0.5 + eps_adam)
             p.grad = 0
 
-        print(f"step {step+1:4d} / {num_steps:4d} | loss {loss.data:.4f}", end='\r')
+        print(f"step {step+1:4d} / {num_steps:4d} | loss {loss.data:.4f}", end="\r")

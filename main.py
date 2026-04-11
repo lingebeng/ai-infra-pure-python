@@ -10,8 +10,8 @@ in pure, dependency-free Python. This file is the complete algorithm.
 Everything else is just efficiency." — @karpathy
 """
 
-from train import train
-from generate import generate
+from microgpt.train import train
+from microgpt.generate import generate
 
 if __name__ == "__main__":
     train()

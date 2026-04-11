@@ -20,9 +20,9 @@ GPT 模型架构
 
 import random
 
-from autograd import Value
-from data import vocab_size
-from nn import linear, softmax, rmsnorm
+from microgpt.autograd import Value
+from microgpt.data import vocab_size
+from microgpt.nn import linear, softmax, rmsnorm
 
 # 超参数
 n_layer = 1
