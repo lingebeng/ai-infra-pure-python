@@ -17,6 +17,25 @@ stride 记录每个维度移动一步需要跳过的元素数，
 import math
 
 
+def _broadcast_shapes(shape_a, shape_b):
+    """按 NumPy 规则计算广播后的形状：从右对齐，每个维度要么相等要么为 1"""
+    ndim = max(len(shape_a), len(shape_b))
+    # 左侧补 1 对齐
+    a = (1,) * (ndim - len(shape_a)) + tuple(shape_a)
+    b = (1,) * (ndim - len(shape_b)) + tuple(shape_b)
+    result = []
+    for da, db in zip(a, b):
+        if da == db:
+            result.append(da)
+        elif da == 1:
+            result.append(db)
+        elif db == 1:
+            result.append(da)
+        else:
+            raise ValueError(f"形状无法广播: {shape_a} vs {shape_b}")
+    return tuple(result)
+
+
 def _compute_strides(shape):
     """计算 row-major 紧凑排列的 stride"""
     strides = [1] * len(shape)
@@ -216,22 +235,60 @@ class Tensor:
         return t
 
     def _elementwise(self, other, op):
-        """逐元素运算的通用实现"""
-        a = self.contiguous()
-        if isinstance(other, Tensor):
-            assert (
-                self._shape == other._shape
-            ), f"形状不匹配: {self._shape} vs {other._shape}"
+        """逐元素运算的通用实现，支持广播"""
+        if not isinstance(other, Tensor):
+            # 标量快速路径
+            a = self.contiguous()
+            result_data = [
+                op(a._data[a._offset + i], other) for i in range(self.numel())
+            ]
+            return Tensor(result_data, shape=self._shape)
+
+        # 计算广播后的形状
+        out_shape = _broadcast_shapes(self._shape, other._shape)
+
+        # 形状相同时走快速路径
+        if self._shape == other._shape:
+            a = self.contiguous()
             b = other.contiguous()
             result_data = [
                 op(a._data[a._offset + i], b._data[b._offset + i])
                 for i in range(self.numel())
             ]
-        else:
-            result_data = [
-                op(a._data[a._offset + i], other) for i in range(self.numel())
-            ]
-        return Tensor(result_data, shape=self._shape)
+            return Tensor(result_data, shape=self._shape)
+
+        # 广播路径：用多维索引迭代
+        a = self.contiguous()
+        b = other.contiguous()
+        ndim = len(out_shape)
+        # 左侧补 1 对齐
+        a_shape = (1,) * (ndim - a.ndim) + a._shape
+        b_shape = (1,) * (ndim - b.ndim) + b._shape
+        a_strides = _compute_strides(a_shape)
+        b_strides = _compute_strides(b_shape)
+
+        out_numel = 1
+        for s in out_shape:
+            out_numel *= s
+        out_strides = _compute_strides(out_shape)
+
+        result_data = [0.0] * out_numel
+        for flat_idx in range(out_numel):
+            # 从 flat index 还原多维索引
+            remainder = flat_idx
+            a_pos = a._offset
+            b_pos = b._offset
+            for d in range(ndim):
+                idx = remainder // out_strides[d] if d < ndim - 1 else remainder
+                remainder = remainder % out_strides[d] if d < ndim - 1 else 0
+                # 广播维度取模：size=1 的维度 idx 始终为 0
+                a_idx = idx % a_shape[d]
+                b_idx = idx % b_shape[d]
+                a_pos += a_idx * a_strides[d]
+                b_pos += b_idx * b_strides[d]
+            result_data[flat_idx] = op(a._data[a_pos], b._data[b_pos])
+
+        return Tensor(result_data, shape=out_shape)
 
     def __add__(self, other):
         return self._elementwise(other, lambda a, b: a + b)
@@ -265,6 +322,54 @@ class Tensor:
     def exp(self):
         """逐元素 exp"""
         return self.apply(lambda x: math.exp(x))
+
+    def log(self):
+        """逐元素 log"""
+        return self.apply(lambda x: math.log(x))
+
+    def sum(self, axis=None):
+        """求和。axis=None 全局求和，axis=int 沿指定轴求和"""
+        a = self.contiguous()
+        if axis is None:
+            total = 0.0
+            for i in range(self.numel()):
+                total += a._data[a._offset + i]
+            return Tensor([total], shape=())
+
+        if axis < 0:
+            axis += self.ndim
+        assert 0 <= axis < self.ndim, f"轴 {axis} 超出维度 {self.ndim}"
+
+        new_shape = self._shape[:axis] + self._shape[axis + 1 :]
+        if not new_shape:
+            new_shape = ()
+        new_numel = 1
+        for s in new_shape:
+            new_numel *= s
+        result_data = [0.0] * new_numel
+
+        # 用多维索引迭代原张量
+        src_strides = _compute_strides(self._shape)
+        dst_strides = _compute_strides(new_shape) if new_shape else ()
+        for flat_idx in range(self.numel()):
+            # 还原多维索引
+            remainder = flat_idx
+            indices = []
+            for d in range(self.ndim):
+                if d < self.ndim - 1:
+                    indices.append(remainder // src_strides[d])
+                    remainder = remainder % src_strides[d]
+                else:
+                    indices.append(remainder)
+
+            # 去掉 axis 维度得到目标索引
+            dst_indices = indices[:axis] + indices[axis + 1 :]
+            dst_pos = 0
+            for i, st in zip(dst_indices, dst_strides):
+                dst_pos += i * st
+            result_data[dst_pos] += a._data[a._offset + flat_idx]
+
+        return Tensor(result_data, shape=new_shape)
 
     def matmul(self, other):
         """2D 矩阵乘法: [M, K] @ [K, N] -> [M, N]"""

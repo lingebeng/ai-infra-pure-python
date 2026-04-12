@@ -32,6 +32,19 @@ def softmax(logits: Tensor) -> Tensor:
         raise ValueError(f"softmax 暂不支持 {logits.ndim}D 张量")
 
 
+def sigmoid(x: Tensor) -> Tensor:
+    """Sigmoid 激活函数: 1 / (1 + exp(-x))，输出范围 (0, 1)"""
+    return 1 / (1 + (-x).exp())
+
+
 def silu(x: Tensor) -> Tensor:
     """SiLU 激活函数: x * sigmoid(x)，又称 swish，平滑版本的 ReLU"""
-    return x * (1 / (1 + (-x).exp()))
+    return x * sigmoid(x)
+
+
+def Linear(x: Tensor, w: Tensor, bias=None) -> Tensor:
+    """线性层: y = x @ w.T + bias"""
+    out = x.matmul(w.transpose(1, 0))
+    if bias is not None:
+        out = out + bias  # 广播: [B, out] + [out]
+    return out
