@@ -8,10 +8,10 @@
 
 ```python
 class Tensor:
-    data: list[float]        # 一维扁平存储，多个 Tensor 可共享同一个 data
-    shape: tuple[int, ...]   # 最多 3D，如 (2, 3, 4)
-    stride: tuple[int, ...]  # 每个维度的步长，如 (12, 4, 1)
-    offset: int              # data 中的起始偏移
+    _data: list              # 一维扁平存储，支持 int 和 float，多个 Tensor 可共享同一个 data
+    _shape: tuple[int, ...]   # 最多 3D，如 (2, 3, 4)
+    _stride: tuple[int, ...]  # 每个维度的步长，如 (12, 4, 1)
+    _offset: int              # data 中的起始偏移
 ```
 
 **索引计算**：`t[i, j, k]` → `data[offset + i*stride[0] + j*stride[1] + k*stride[2]]`
@@ -44,18 +44,40 @@ Tensor.rand(2, 3)        # 随机 [0,1)
 - `t.is_contiguous()` — 判断 stride 是否为 row-major 紧凑排列
 - `t.contiguous()` — 非连续时拷贝数据，返回新的连续 Tensor
 
-### 矩阵乘法
+### 逐元素运算（支持广播）
 
-- `t.matmul(other)` — 2D 矩阵乘法：`[M,K] @ [K,N] -> [M,N]`
+- `t + other`、`t - other`、`t * other`、`t / other`、`-t`
+- 支持 Tensor 与 Tensor 或 Tensor 与标量
+- Tensor 间运算遵循 NumPy 广播规则（见下文）
+- `t.exp()` — 逐元素 e^x
+- `t.log()` — 逐元素 ln(x)
+- `t.apply(func)` — 对每个元素应用任意函数
 
-### 逐元素运算（返回新 Tensor，新 data）
+### 广播规则
 
-- `t + other` — Tensor + Tensor（形状相同）或 Tensor + 标量
-- `t * other` — 同上
-- `t - other`
-- `-t`
+1. 维度数不同时，左侧补 1 对齐
+2. 逐维比较：相等则保留，有一个为 1 则扩展，否则报错
 
-第一版不做复杂的形状广播，只支持相同形状的 Tensor 之间，或 Tensor 与标量的运算。
+```
+(2, 3) + (3,)     → (2, 3)      # bias 加法
+(3, 1) + (1, 4)   → (3, 4)      # 两边都扩展
+(2, 1, 3) + (4, 3) → (2, 4, 3)  # 高维广播
+```
+
+实现方式：遍历输出 shape 的每个位置，用 `idx % dim_size` 对 size=1 的维度取模（始终为 0），实现逻辑上的重复而不实际复制数据。
+
+### 归约操作
+
+- `t.sum()` — 全局求和，返回标量 Tensor
+- `t.sum(axis=n)` — 沿指定轴求和，去掉该维度
+
+### 矩阵乘法（支持 batch 广播）
+
+- `t.matmul(other)` — 最后两维做矩阵乘法
+  - 2D: `[M,K] @ [K,N] → [M,N]`
+  - 3D+: batch 维度按广播规则对齐
+  - `[B,M,K] @ [K,N] → [B,M,N]`（自动广播）
+  - `[B,M,K] @ [B,K,N] → [B,M,N]`
 
 ### 信息与展示
 
@@ -63,23 +85,21 @@ Tensor.rand(2, 3)        # 随机 [0,1)
 - `t.stride` — 步长元组
 - `t.ndim` — 维度数
 - `t.numel()` — 元素总数
+- `t.tolist()` — 转为嵌套 list（支持 0D~3D）
 - `repr(t)` — 如 `Tensor(shape=(2,3), data=[[1,2,3],[4,5,6]])`
 
 ## 文件位置
 
-`tensor.py`，项目根目录，与 `autograd.py` 同级。
-
-## 与现有代码的关系
-
-- **独立于 autograd.py**：Tensor 是纯数值操作，不带自动微分。以后可以做 AutogradTensor 来结合。
-- **ops/ 后续改造**：Tensor 完成后，`ops/matrix.py` 和 `ops/attention/standard_attention.py` 基于 Tensor 重写。本次只做 Tensor 类本身。
-
-## 维度限制
-
-最多支持 3D（1D/2D/3D），覆盖当前 ops 的需求。
+- `tensor.py` — Tensor 类，项目根目录
 
 ## 设计原则
 
-1. **零依赖**：纯 Python，仅用 `random` 标准库
+1. **零依赖**：纯 Python，仅用 `math`、`random` 标准库
 2. **stride 语义与 PyTorch 一致**：transpose 零拷贝，共享存储
-3. **YAGNI**：第一版不做广播、不做 autograd、不做 N-D
+3. **NumPy 兼容广播**：逐元素运算和 matmul 都支持广播
+4. **渐进式构建**：先有 Tensor，再有 nn，后续加 autograd
+
+## 当前限制
+
+- `tolist()` 和 `contiguous()` 硬编码了 1D/2D/3D，不支持 4D+
+- 广播和 matmul 的索引逻辑本身支持任意维度，但受限于上述方法

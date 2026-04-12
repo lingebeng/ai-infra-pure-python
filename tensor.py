@@ -60,7 +60,7 @@ def _flatten(data) -> tuple[list[float], tuple[int, ...]]:
 
 
 class Tensor:
-    _data: list[float]
+    _data: list  # list[int] 或 list[float]
     _shape: tuple[int, ...]
     _stride: tuple[int, ...]
     _offset: int
@@ -97,6 +97,13 @@ class Tensor:
     @property
     def ndim(self):
         return len(self._shape)
+
+    @property
+    def T(self):
+        """转置。交换最后两个轴，1D 不变"""
+        if self.ndim >= 2:
+            return self.transpose(-2, -1)
+        return self
 
     def numel(self):
         result = 1
@@ -204,6 +211,10 @@ class Tensor:
 
     def transpose(self, axis0, axis1):
         """交换两个轴，零拷贝（共享底层 data）"""
+        if axis0 < 0:
+            axis0 += self.ndim
+        if axis1 < 0:
+            axis1 += self.ndim
         assert (
             0 <= axis0 < self.ndim and 0 <= axis1 < self.ndim
         ), f"轴 {axis0}, {axis1} 超出维度 {self.ndim}"
@@ -313,8 +324,6 @@ class Tensor:
         return self._elementwise(-1, lambda a, b: a * b)
 
     def __truediv__(self, other):
-        if isinstance(other, Tensor):
-            return self._elementwise(other, lambda a, b: a / b)
         return self._elementwise(other, lambda a, b: a / b)
 
     def __rtruediv__(self, other):
@@ -412,8 +421,8 @@ class Tensor:
         ndim_b = len(batch_shape)
         a_batch_shape = (1,) * (ndim_b - len(a_batch)) + a_batch
         b_batch_shape = (1,) * (ndim_b - len(b_batch)) + b_batch
-        a_batch_strides = (0,) * (ndim_b - len(a_batch)) + _compute_strides(self._shape)[:-2] if ndim_b else ()
-        b_batch_strides = (0,) * (ndim_b - len(b_batch)) + _compute_strides(other._shape)[:-2] if ndim_b else ()
+        a_batch_strides = ((0,) * (ndim_b - len(a_batch)) + _compute_strides(self._shape)[:-2]) if ndim_b else ()
+        b_batch_strides = ((0,) * (ndim_b - len(b_batch)) + _compute_strides(other._shape)[:-2]) if ndim_b else ()
         a_mat_stride = (K, 1)  # [M, K] 的 stride
         b_mat_stride = (N, 1)  # [K, N] 的 stride
 
@@ -442,6 +451,9 @@ class Tensor:
                     result_data[out_off + i * N + j] = s
 
         return Tensor(result_data, shape=out_shape)
+
+    def __matmul__(self, other):
+        return self.matmul(other)
 
     def apply(self, func):
         """对每个元素应用函数，返回新 Tensor"""
