@@ -264,8 +264,9 @@ class Tensor:
         # 左侧补 1 对齐
         a_shape = (1,) * (ndim - a.ndim) + a._shape
         b_shape = (1,) * (ndim - b.ndim) + b._shape
-        a_strides = _compute_strides(a_shape)
-        b_strides = _compute_strides(b_shape)
+        # 用原始 stride，左侧补 0（新增的 size=1 维度不移动）
+        a_strides = (0,) * (ndim - a.ndim) + _compute_strides(a._shape)
+        b_strides = (0,) * (ndim - b.ndim) + _compute_strides(b._shape)
 
         out_numel = 1
         for s in out_shape:
@@ -372,21 +373,75 @@ class Tensor:
         return Tensor(result_data, shape=new_shape)
 
     def matmul(self, other):
-        """2D 矩阵乘法: [M, K] @ [K, N] -> [M, N]"""
-        assert (
-            self.ndim == 2 and other.ndim == 2
-        ), f"matmul 需要 2D 张量，got {self.ndim}D 和 {other.ndim}D"
-        M, K = self._shape
-        K2, N = other._shape
-        assert K == K2, f"维度不匹配: [{M},{K}] @ [{K2},{N}]"
-        result_data = [0.0] * (M * N)
-        for i in range(M):
-            for j in range(N):
-                s = 0.0
-                for k in range(K):
-                    s += self[i, k] * other[k, j]
-                result_data[i * N + j] = s
-        return Tensor(result_data, shape=(M, N))
+        """矩阵乘法，支持 batch 广播
+        2D: [M,K] @ [K,N] -> [M,N]
+        3D+: batch 维度按广播规则对齐，最后两维做矩阵乘
+        """
+        assert self.ndim >= 2 and other.ndim >= 2, (
+            f"matmul 需要至少 2D 张量，got {self.ndim}D 和 {other.ndim}D"
+        )
+        M, K = self._shape[-2], self._shape[-1]
+        K2, N = other._shape[-2], other._shape[-1]
+        assert K == K2, f"维度不匹配: ...{self._shape[-2:]}) @ ...{other._shape[-2:]})"
+
+        # 2D 快速路径
+        if self.ndim == 2 and other.ndim == 2:
+            result_data = [0.0] * (M * N)
+            for i in range(M):
+                for j in range(N):
+                    s = 0.0
+                    for k in range(K):
+                        s += self[i, k] * other[k, j]
+                    result_data[i * N + j] = s
+            return Tensor(result_data, shape=(M, N))
+
+        # batch 路径：广播 batch 维度
+        a_batch = self._shape[:-2]
+        b_batch = other._shape[:-2]
+        batch_shape = _broadcast_shapes(a_batch, b_batch) if (a_batch or b_batch) else ()
+
+        batch_numel = 1
+        for s in batch_shape:
+            batch_numel *= s
+
+        out_shape = batch_shape + (M, N)
+        result_data = [0.0] * (batch_numel * M * N)
+        batch_strides = _compute_strides(batch_shape) if batch_shape else ()
+
+        # 对齐 batch 维度
+        ndim_b = len(batch_shape)
+        a_batch_shape = (1,) * (ndim_b - len(a_batch)) + a_batch
+        b_batch_shape = (1,) * (ndim_b - len(b_batch)) + b_batch
+        a_batch_strides = (0,) * (ndim_b - len(a_batch)) + _compute_strides(self._shape)[:-2] if ndim_b else ()
+        b_batch_strides = (0,) * (ndim_b - len(b_batch)) + _compute_strides(other._shape)[:-2] if ndim_b else ()
+        a_mat_stride = (K, 1)  # [M, K] 的 stride
+        b_mat_stride = (N, 1)  # [K, N] 的 stride
+
+        a = self.contiguous()
+        b = other.contiguous()
+
+        for batch_idx in range(batch_numel):
+            # 还原 batch 多维索引 -> 计算 a, b 的 batch offset
+            remainder = batch_idx
+            a_off = a._offset
+            b_off = b._offset
+            for d in range(ndim_b):
+                idx = remainder // batch_strides[d] if d < ndim_b - 1 else remainder
+                remainder = remainder % batch_strides[d] if d < ndim_b - 1 else 0
+                a_off += (idx % a_batch_shape[d]) * a_batch_strides[d]
+                b_off += (idx % b_batch_shape[d]) * b_batch_strides[d]
+
+            # 做这个 batch 的 [M,K] @ [K,N]
+            out_off = batch_idx * M * N
+            for i in range(M):
+                for j in range(N):
+                    s = 0.0
+                    for k in range(K):
+                        s += a._data[a_off + i * a_mat_stride[0] + k * a_mat_stride[1]] \
+                           * b._data[b_off + k * b_mat_stride[0] + j * b_mat_stride[1]]
+                    result_data[out_off + i * N + j] = s
+
+        return Tensor(result_data, shape=out_shape)
 
     def apply(self, func):
         """对每个元素应用函数，返回新 Tensor"""
